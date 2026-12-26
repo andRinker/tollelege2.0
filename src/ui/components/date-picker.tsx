@@ -47,7 +47,7 @@ export function DatePicker<T extends DateValue>({ label, description, variant = 
           {(segment) => (
             <DateSegment
               segment={segment}
-              className="rounded-xs px-0.5 tabular-nums caret-transparent outline-none data-[placeholder]:text-on-surface-variant data-[focused]:bg-primary data-[focused]:text-on-primary data-[type=literal]:px-0"
+              className="min-w-6 rounded-xs px-0.5 text-center tabular-nums caret-transparent outline-none data-[placeholder]:text-on-surface-variant data-[focused]:bg-primary data-[focused]:text-on-primary data-[type=literal]:min-w-0 data-[type=literal]:px-0"
             />
           )}
         </DateInput>
