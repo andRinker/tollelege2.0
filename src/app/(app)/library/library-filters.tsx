@@ -1,14 +1,14 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState, useTransition } from "react";
+import { type ReactNode, useEffect, useRef, useState, useTransition } from "react";
 import { ConnectedButton, ConnectedButtonGroup } from "@/ui/components/button-group";
-import { FilterChip } from "@/ui/components/chip";
+import { AssistChip, FilterChip } from "@/ui/components/chip";
 import { IconButton } from "@/ui/components/icon-button";
 import { Menu, MenuDivider, MenuItem, MenuTrigger } from "@/ui/components/menu";
 import { LinearProgress } from "@/ui/components/progress";
 import { SearchField } from "@/ui/components/text-field";
-import { iconGridView, iconSort, iconViewList } from "@/ui/icons/generated";
+import { iconGridView, iconSort, iconTune, iconViewList } from "@/ui/icons/generated";
 import { type GenreOption, GenreLabel } from "@/components/genre";
 import { LIBRARY_GROUP_COOKIE, LIBRARY_VIEW_COOKIE, type LibraryView } from "./filters";
 
@@ -43,6 +43,13 @@ export function LibraryFilters({ query, availability, tag, level, bin, genre, so
   const [pending, startTransition] = useTransition();
   const [search, setSearch] = useState(query);
   const debounce = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  // A tag that only repeats a genre ("fantasy" beside the Fantasy genre) is the same filter twice.
+  const genreKeys = new Set(genres.flatMap((option) => option.name.split("/").map(looseKey)));
+  const extraTags = tags.filter((value) => !genreKeys.has(looseKey(value)));
+  const hasMore = readingLevels.length > 0 || locations.length > 0 || extraTags.length > 0;
+  const activeMore = [level, bin, tag].filter(Boolean).length;
+  const [moreOpen, setMoreOpen] = useState(activeMore > 0);
 
   function update(changes: Record<string, string | undefined>) {
     const next = new URLSearchParams(searchParams);
@@ -81,7 +88,16 @@ export function LibraryFilters({ query, availability, tag, level, bin, genre, so
             debounce.current = setTimeout(() => update({ q: value.trim() || undefined }), 300);
           }}
           onClear={() => update({ q: undefined })}
-          className="grow"
+          className="min-w-0 grow"
+        />
+        {/* On a phone the layout switch is one button here, which keeps the next row to a single line. */}
+        <IconButton
+          icon={view === "grid" ? iconViewList : iconGridView}
+          label={view === "grid" ? "Show as list" : "Show as grid"}
+          variant="tonal"
+          size="md"
+          className="medium:hidden"
+          onPress={() => changeView(view === "grid" ? "list" : "grid")}
         />
         <MenuTrigger>
           <IconButton icon={iconSort} label="Sort" variant="tonal" size="md" />
@@ -133,7 +149,7 @@ export function LibraryFilters({ query, availability, tag, level, bin, genre, so
             const next = [...keys][0];
             if (next === "grid" || next === "list") changeView(next);
           }}
-          className="ml-auto"
+          className="ml-auto max-medium:hidden"
         >
           <ConnectedButton id="grid" icon={iconGridView}>
             Grid
@@ -144,8 +160,18 @@ export function LibraryFilters({ query, availability, tag, level, bin, genre, so
         </ConnectedButtonGroup>
       </div>
 
-      {(genres.length > 0 || tags.length > 0 || readingLevels.length > 0 || locations.length > 0) && (
+      {(genres.length > 0 || hasMore) && (
         <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] medium:mx-0 medium:flex-wrap medium:px-0">
+          {hasMore && (
+            <AssistChip
+              icon={iconTune}
+              aria-expanded={moreOpen}
+              aria-controls="more-filters"
+              onPress={() => setMoreOpen((open) => !open)}
+            >
+              {activeMore > 0 ? `More filters (${activeMore})` : "More filters"}
+            </AssistChip>
+          )}
           {genres.map((option) => (
             <FilterChip
               key={`genre-${option.id}`}
@@ -155,27 +181,58 @@ export function LibraryFilters({ query, availability, tag, level, bin, genre, so
               <GenreLabel genre={option} />
             </FilterChip>
           ))}
-          {readingLevels.map((value) => (
-            <FilterChip key={`level-${value}`} isSelected={level === value} onChange={(selected) => update({ level: selected ? value : undefined })}>
-              {`Level ${value}`}
-            </FilterChip>
-          ))}
-          {locations.map((value) => (
-            <FilterChip key={`bin-${value}`} isSelected={bin === value} onChange={(selected) => update({ bin: selected ? value : undefined })}>
-              {value}
-            </FilterChip>
-          ))}
-          {tags.map((value) => (
-            <FilterChip key={`tag-${value}`} isSelected={tag === value} onChange={(selected) => update({ tag: selected ? value : undefined })}>
-              {value}
-            </FilterChip>
-          ))}
+        </div>
+      )}
+
+      {hasMore && moreOpen && (
+        <div id="more-filters" className="flex flex-col gap-3 rounded-lg bg-surface-container-low p-3">
+          {readingLevels.length > 0 && (
+            <ChipGroup label="Reading level">
+              {readingLevels.map((value) => (
+                <FilterChip key={`level-${value}`} isSelected={level === value} onChange={(selected) => update({ level: selected ? value : undefined })}>
+                  {`Level ${value}`}
+                </FilterChip>
+              ))}
+            </ChipGroup>
+          )}
+          {locations.length > 0 && (
+            <ChipGroup label="Bin">
+              {locations.map((value) => (
+                <FilterChip key={`bin-${value}`} isSelected={bin === value} onChange={(selected) => update({ bin: selected ? value : undefined })}>
+                  {value}
+                </FilterChip>
+              ))}
+            </ChipGroup>
+          )}
+          {extraTags.length > 0 && (
+            <ChipGroup label="Tags">
+              {extraTags.map((value) => (
+                <FilterChip key={`tag-${value}`} isSelected={tag === value} onChange={(selected) => update({ tag: selected ? value : undefined })}>
+                  {value}
+                </FilterChip>
+              ))}
+            </ChipGroup>
+          )}
         </div>
       )}
 
       <div className="h-2.5" aria-hidden={!pending}>
         {pending && <LinearProgress label="Updating results" />}
       </div>
+    </div>
+  );
+}
+
+/** "Graphic Novels" and "graphic novel" are one thing: ignore case, spacing and a plural s. */
+function looseKey(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/s$/, "");
+}
+
+function ChipGroup({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div role="group" aria-label={label} className="flex flex-col gap-1.5">
+      <span className="text-label-md text-on-surface-variant">{label}</span>
+      <div className="flex flex-wrap gap-2">{children}</div>
     </div>
   );
 }

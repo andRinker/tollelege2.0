@@ -129,7 +129,7 @@ export function CheckinFlow({ loans, today, timeZone, initialFilter }: Props) {
               autoComplete="off"
               autoFocus
               inputClassName="tabular-nums"
-              description="If only one copy is out, it's returned right away."
+              description="Scan or type it. If only one copy is out, it's returned right away."
             />
             {notice && (
               <div role="alert" className="flex items-center gap-3 rounded-md bg-error-container px-4 py-3 text-body-md text-on-error-container">
@@ -137,11 +137,18 @@ export function CheckinFlow({ loans, today, timeZone, initialFilter }: Props) {
                 {notice}
               </div>
             )}
-            <div className="flex flex-wrap gap-2">
-              <Button type="submit" size="md" icon={iconInput} isPending={pending} className="grow medium:grow-0">
+            <div className="flex flex-col gap-2 medium:flex-row">
+              {/* On a phone the camera is how books are returned, so it leads and takes the filled style. */}
+              <Button size="md" icon={iconPhotoCamera} onPress={() => setScannerOpen(true)} className="medium:hidden">
+                Scan with camera
+              </Button>
+              <Button type="submit" variant="tonal" size="md" icon={iconInput} isPending={pending} className="medium:hidden">
                 Check in
               </Button>
-              <Button variant="tonal" size="md" icon={iconPhotoCamera} onPress={() => setScannerOpen(true)} className="grow medium:grow-0">
+              <Button type="submit" size="md" icon={iconInput} isPending={pending} className="max-medium:hidden">
+                Check in
+              </Button>
+              <Button variant="tonal" size="md" icon={iconPhotoCamera} onPress={() => setScannerOpen(true)} className="max-medium:hidden">
                 Scan with camera
               </Button>
             </div>
