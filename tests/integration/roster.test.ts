@@ -13,6 +13,7 @@ import {
   getStudentDetail,
   importStudents,
   listClasses,
+  listOverdueByClass,
   moveStudents,
   rosterCounts,
   setClassArchived,
@@ -90,6 +91,12 @@ describe("rosters", () => {
 
     const summary = (await listClasses(db, teacher, TODAY)).find((c) => c.id === room.id);
     expect(summary).toMatchObject({ studentCount: 2, booksOut: 3, overdue: 1 });
+
+    // Only the open, past-due checkout is named; the returned one and the future one aren't.
+    const behind = (await listOverdueByClass(db, teacher, TODAY)).filter((row) => row.classId === room.id);
+    expect(behind).toHaveLength(1);
+    expect(behind[0]).toMatchObject({ studentName: "Ada Lovelace", dueOn: "2026-09-10" });
+    expect(await listOverdueByClass(db, otherTeacher, TODAY)).toEqual([]);
 
     const roster = await getClassRoster(db, teacher, room.id, TODAY);
     expect(roster.students.find((s) => s.firstName === "Ada")).toMatchObject({ booksOut: 2, overdue: 1 });

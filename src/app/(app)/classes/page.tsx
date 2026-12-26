@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { getDb } from "@/db/client";
 import { schoolYearLabel, todayInTimeZone } from "@/lib/dates";
-import { listClasses } from "@/server/roster";
+import { listClasses, listOverdueByClass } from "@/server/roster";
 import { requireClassroom } from "@/server/session";
 import { getRequestSettings } from "@/server/theme";
 import { EmptyState, PageHeader, Shape } from "@/ui/components/expressive";
@@ -36,7 +36,11 @@ export default async function ClassesPage() {
   const classroom = await requireClassroom();
   const settings = await getRequestSettings();
   const today = todayInTimeZone(settings.timeZone);
-  const all = await listClasses(getDb(), classroom.teacherId, today, classroom.classIds);
+  const db = getDb();
+  const [all, overdueLoans] = await Promise.all([
+    listClasses(db, classroom.teacherId, today, classroom.classIds),
+    listOverdueByClass(db, classroom.teacherId, today, classroom.classIds),
+  ]);
   const active = all.filter((klass) => !klass.archivedAt);
   const archived = all.filter((klass) => klass.archivedAt);
   const studentTotal = active.reduce((sum, klass) => sum + klass.studentCount, 0);
@@ -66,6 +70,7 @@ export default async function ClassesPage() {
         <ul className="grid gap-3 medium:grid-cols-2 large:grid-cols-3">
           {active.map((klass, index) => {
             const [fill, text] = CLASS_COLORS[index % CLASS_COLORS.length];
+            const behind = overdueLoans.filter((loan) => loan.classId === klass.id);
             return (
               <li key={klass.id}>
                 <CardLink href={`/classes/${klass.id}`} className="flex h-full items-center gap-4 rounded-xl bg-surface-container-low p-5">
@@ -88,6 +93,16 @@ export default async function ClassesPage() {
                         </span>
                       )}
                     </span>
+                    {behind.length > 0 && (
+                      <ul aria-label={`Overdue in ${klass.name}`} className="flex flex-col gap-0.5 pt-1 text-body-sm text-on-surface-variant">
+                        {behind.slice(0, 3).map((loan, row) => (
+                          <li key={row} className="truncate">
+                            <span className="text-on-surface">{loan.studentName}</span> · {loan.title}
+                          </li>
+                        ))}
+                        {behind.length > 3 && <li>and {behind.length - 3} more</li>}
+                      </ul>
+                    )}
                   </div>
                 </CardLink>
               </li>

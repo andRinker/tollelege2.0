@@ -12,11 +12,12 @@ test("the library list edits, holds back from lending and deletes, row by row", 
 
   await test.step("switching to the list is remembered", async () => {
     await page.goto("/library");
-    await page.getByRole("radio", { name: "List" }).click();
+    // A phone has one button for the switch; wider screens have a Grid/List pair.
+    await page.getByRole("radio", { name: "List" }).or(page.getByRole("button", { name: "Show as list" })).click();
     await expect(page.getByRole("list", { name: "Books" })).toBeVisible();
     await page.reload();
     await expect(page.getByRole("list", { name: "Books" })).toBeVisible();
-    await expect(page.getByRole("radio", { name: "List" })).toBeChecked();
+    await expect(page.getByRole("radio", { name: "List" }).or(page.getByRole("button", { name: "Show as grid" }))).toBeVisible();
   });
 
   await test.step("exclude a title from lending, and the row says so", async () => {
@@ -52,7 +53,7 @@ test("the library list edits, holds back from lending and deletes, row by row", 
   });
 
   await test.step("the grid is one tap back", async () => {
-    await page.getByRole("radio", { name: "Grid" }).click();
+    await page.getByRole("radio", { name: "Grid" }).or(page.getByRole("button", { name: "Show as grid" })).click();
     await expect(page.getByRole("list", { name: "Books" })).toHaveCount(0);
     await expect(page.getByRole("link", { name: /Frog and Toad Are Friends \(Class Set\)/ })).toBeVisible();
   });

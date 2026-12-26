@@ -45,14 +45,15 @@ export function LoanActions({ loanId, title, studentName }: { loanId: string; ti
         size="xs"
         icon={iconInput}
         isPending={pending}
+        // The word is enough on a phone; the icon would squeeze the due date out of the row.
+        className="max-medium:[&_svg]:hidden"
         onPress={async () => {
           setPending(true);
           await returnBook(loanId);
           setPending(false);
         }}
       >
-        {/* Icon-only on phones so the title keeps its room. */}
-        <span className="max-medium:sr-only">Return</span>
+        Return
       </Button>
       <MenuTrigger>
         <IconButton icon={iconMoreVert} label={`More actions for ${title}`} tooltip={false} />

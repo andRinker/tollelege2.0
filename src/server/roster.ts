@@ -118,6 +118,41 @@ export async function listClasses(
   return rows;
 }
 
+export type ClassOverdue = { classId: string; studentName: string; title: string; dueOn: string };
+
+/** Open loans past due on `today`, oldest first, so a class card can name who is behind. */
+export async function listOverdueByClass(
+  db: Database,
+  teacherId: string,
+  today: string,
+  classIds: readonly string[] | null = null,
+): Promise<ClassOverdue[]> {
+  const rows = await db
+    .select({
+      classId: students.classId,
+      firstName: students.firstName,
+      lastName: students.lastName,
+      title: loans.bookTitle,
+      dueOn: loans.dueOn,
+    })
+    .from(loans)
+    .innerJoin(students, eq(students.id, loans.studentId))
+    .where(
+      and(
+        eq(loans.teacherId, teacherId),
+        isNull(loans.closedAt),
+        sql`${loans.dueOn} < ${today}`,
+        inScope(students.classId, classIds),
+      ),
+    )
+    .orderBy(asc(loans.dueOn));
+  return rows.flatMap((row) =>
+    row.classId && row.dueOn
+      ? [{ classId: row.classId, studentName: `${row.firstName} ${row.lastName}`.trim(), title: row.title, dueOn: row.dueOn }]
+      : [],
+  );
+}
+
 /** Active students and classes that aren't archived. */
 export async function rosterCounts(db: Database, teacherId: string, classIds: readonly string[] | null = null) {
   const [[studentTotals], [classTotals]] = await Promise.all([
