@@ -38,9 +38,14 @@ export type TidyPatch = {
   title?: string;
   authors?: string[];
   series?: { name: string; number: number | null };
+  /** The sub-series a book wears now, when `series` is the larger series it belongs to (Megamorphs → Animorphs). */
+  replacesSeries?: string;
   subtitle?: string;
   description?: string;
+  /** A cover; empty to drop one that was no cover at all. */
   coverUrl?: string;
+  /** The catalogue cover this one replaces. Only a cover still being shown that way is replaced. */
+  replacesCover?: string;
   publisher?: string;
   publishedYear?: number;
   pageCount?: number;
@@ -76,6 +81,8 @@ export type GeminiAnswer = {
   authors?: string[] | null;
   series?: string | null;
   seriesNumber?: number | null;
+  /** For a book whose recorded series is part of a larger one the library already has: that larger series. */
+  parentSeries?: string | null;
   description?: string | null;
   genre?: string | null;
   readingLevel?: string | null;
@@ -84,11 +91,49 @@ export type GeminiAnswer = {
 };
 
 /** Catalogue details for the same book: by its ISBN, or a cover from a search by title and author. */
+/**
+ * One of the teacher's genres, chosen from a catalogue's subject headings ("Juvenile Fiction /
+ * Fantasy & Magic"), for a book Gemini couldn't place. A rule applies only to a genre the teacher
+ * has by a name that fits, so it works on their own list and never invents one. Null when the
+ * headings say nothing clear, and a book is left with none rather than one a heading half-suggests.
+ */
+const GENRE_RULES: { genre: RegExp; subjects: RegExp }[] = [
+  { genre: /graphic|comic/, subjects: /graphic novel|comic|manga/ },
+  { genre: /poetry|poems|inspirational|devotion/, subjects: /poetry|poems|inspirational|christian life|religious|devotion/ },
+  { genre: /horror|mystery/, subjects: /mystery|detective|horror|ghost|suspense|thriller|crime/ },
+  { genre: /science fiction|sci-?fi/, subjects: /science fiction|space|extraterrestrial|time travel|dystopia/ },
+  { genre: /fantasy/, subjects: /fantasy|magic|dragon|fairy|wizard|myth/ },
+  { genre: /histor/, subjects: /historical|history|war|civil rights|colonial/ },
+  { genre: /non-?fiction|biograph/, subjects: /nonfiction|non-fiction|biograph|science|nature|animals - |how to|reference/ },
+  { genre: /realistic|contemporary/, subjects: /social issues|school|family|friendship|siblings|sports|humorous/ },
+];
+
+export function genreFromSubjects(subjects: readonly string[], genreNames: readonly string[]): string | null {
+  const text = subjects.join(" | ").toLowerCase();
+  if (!text) return null;
+  const nonfiction = /juvenile nonfiction|\bnonfiction\b/.test(text) && !/juvenile fiction/.test(text);
+  for (const rule of GENRE_RULES) {
+    const genre = genreNames.find((name) => rule.genre.test(name.toLowerCase()));
+    if (!genre) continue;
+    // A history of a war is nonfiction, not Historical Fiction, unless the headings call it fiction.
+    if (/histor/.test(rule.genre.source) && nonfiction) continue;
+    if (rule.subjects.test(text)) return genre;
+  }
+  return nonfiction ? (genreNames.find((name) => /non-?fiction|biograph/.test(name.toLowerCase())) ?? null) : null;
+}
+
 export type CatalogueFacts = Partial<Pick<TidyBook, Exclude<Fillable, "readingLevel"> | "authors">> & {
+  /** The catalogue's subject headings for the edition. */
+  categories?: string[];
   /** The series a catalogue records for the edition, with the book's place in it. */
   series?: { name: string; number: number | null };
   /** Fields that came from a title-and-author search rather than the book's own ISBN. */
   searched?: (Fillable | "authors" | "series")[];
+  /**
+   * The book's current cover is a stand-in, blank or soft picture. `coverUrl` above, if any, is the
+   * better one found; with none, `drop` says the picture is no cover at all and should go.
+   */
+  weakCover?: { url: string; drop: boolean };
 };
 
 const words = (text: string) =>
@@ -185,6 +230,7 @@ export function screenSuggestion(
   const sources: TidySuggestion["sources"] = {};
 
   const locked = new Set<string>(book.locked);
+  const loose = (name: string) => looseSeriesKey(name);
   const title = gemini.title && !locked.has("title") ? clean(gemini.title).slice(0, 500) : "";
   if (title && title !== book.title && sameTitle(book.title, title)) {
     patch.title = title;
@@ -223,6 +269,33 @@ export function screenSuggestion(
     }
   }
 
+  const weak = catalogue.weakCover;
+  if (weak && book.coverUrl === weak.url && !locked.has("coverUrl") && acceptableCover(weak.url)) {
+    const better = catalogue.coverUrl && catalogue.coverUrl !== weak.url ? fillableValue("coverUrl", catalogue.coverUrl) : null;
+    if (better !== null) {
+      patch.coverUrl = String(better);
+      sources.coverUrl = catalogue.searched?.includes("coverUrl") ? "search" : "catalogue";
+      patch.replacesCover = weak.url;
+    } else if (weak.drop) {
+      // A stand-in picture is worse than the title tile, which at least says what the book is.
+      patch.coverUrl = "";
+      sources.coverUrl = "catalogue";
+      patch.replacesCover = weak.url;
+    }
+  }
+
+  if (book.series && !locked.has("series") && gemini.parentSeries) {
+    // A sub-series ("Megamorphs") belongs on the shelf with the series it is part of ("Animorphs"), but
+    // only a series the library already has, and always as a suggestion: it replaces a name that is set.
+    const parent = knownSeries.find((known) => loose(known) === loose(gemini.parentSeries!));
+    if (parent && loose(parent) !== loose(book.series)) {
+      const given = typeof gemini.seriesNumber === "number" && Number.isFinite(gemini.seriesNumber) ? gemini.seriesNumber : null;
+      patch.series = { name: parent, number: given !== null && given >= 0 && given <= 9999 ? given : null };
+      patch.replacesSeries = book.series;
+      sources.series = "gemini";
+    }
+  }
+
   for (const field of FILLABLE) {
     if ((book[field] !== null && book[field] !== "") || locked.has(field)) continue;
     // Nothing in a catalogue says a reading level; and a level is only asked for when the teacher tracks them.
@@ -241,6 +314,14 @@ export function screenSuggestion(
     if (genre) {
       patch.genre = genre;
       sources.genre = "gemini";
+    }
+  }
+  if (!book.genreId && !patch.genre && !locked.has("genreId") && catalogue.categories?.length) {
+    // Gemini couldn't place it; what the catalogue files it under still can. Offered, never applied unasked.
+    const genre = genreFromSubjects(catalogue.categories, genres);
+    if (genre) {
+      patch.genre = genre;
+      sources.genre = "search";
     }
   }
 
@@ -279,10 +360,16 @@ export function stillApplies(book: TidyBook, patch: TidyPatch): TidyPatch {
     const authors = patch.authors.map((name) => clean(name).slice(0, 200)).filter(Boolean).slice(0, 10);
     if (authors.length) kept.authors = authors;
   }
-  if (patch.series && !book.series && !locked.has("series")) {
+  if (patch.series && (!book.series || patch.replacesSeries === book.series) && !locked.has("series")) {
     const name = clean(patch.series.name).slice(0, 120);
     const number = patch.series.number;
     if (name) kept.series = { name, number: number !== null && number >= 0 && number <= 9999 ? number : null };
+    if (name && book.series) kept.replacesSeries = book.series;
+  }
+  if (patch.replacesCover && patch.coverUrl !== undefined && book.coverUrl === patch.replacesCover && !locked.has("coverUrl") && acceptableCover(book.coverUrl)) {
+    if (patch.coverUrl === "") kept.coverUrl = "";
+    else if (acceptableCover(patch.coverUrl)) kept.coverUrl = patch.coverUrl.slice(0, LIMITS.coverUrl);
+    if (kept.coverUrl !== undefined) kept.replacesCover = book.coverUrl;
   }
   for (const field of FILLABLE) {
     if (patch[field] === undefined || locked.has(field) || (book[field] !== null && book[field] !== "")) continue;
@@ -311,12 +398,20 @@ export function splitAutomatic(suggestion: TidySuggestion): { automatic: TidyPat
   const review: Record<string, unknown> = {};
   const reviewSources: Record<string, TidySource> = {};
   for (const [field, value] of Object.entries(suggestion.patch)) {
+    if (field === "replacesCover" || field === "replacesSeries") continue;
     const source = suggestion.sources[field as keyof TidyPatch];
     if (source === "catalogue") automatic[field] = value;
     else {
       review[field] = value;
       if (source) reviewSources[field] = source;
     }
+  }
+  // The cover it replaces travels with the cover, to whichever side that landed on.
+  if (suggestion.patch.replacesSeries && "series" in review) review.replacesSeries = suggestion.patch.replacesSeries;
+  if (suggestion.patch.replacesSeries && "series" in automatic) automatic.replacesSeries = suggestion.patch.replacesSeries;
+  if (suggestion.patch.replacesCover) {
+    if ("coverUrl" in automatic) automatic.replacesCover = suggestion.patch.replacesCover;
+    if ("coverUrl" in review) review.replacesCover = suggestion.patch.replacesCover;
   }
   if (Object.keys(review).length === 0) return { automatic: automatic as TidyPatch, review: null };
   return {

@@ -4,6 +4,8 @@ import type { Database } from "@/db/client";
 import { books, changeFields, genres } from "@/db/schema";
 import type { ReadingLevelSystem } from "@/db/schema/enums";
 import { sameSpelling, unifyAuthors } from "@/lib/authors";
+import { acceptableCover } from "@/lib/tidy";
+import { isNotACover, isWeakCover } from "@/lib/cover-quality";
 import { lockedFields, readSources, type TrackedField } from "@/lib/provenance";
 import { looseSeriesKey } from "@/lib/series";
 import {
@@ -16,11 +18,12 @@ import {
   type TidyPatch,
   type TidySuggestion,
 } from "@/lib/tidy";
-import { libraryAuthorSpellings, normalizeTags, setSeriesIfMissing } from "./catalog";
+import { libraryAuthorSpellings, moveToParentSeries, normalizeTags, setSeriesIfMissing } from "./catalog";
 import { listGenres } from "./genres";
 import { type LoggedChange, logChanges } from "./reconcile";
 import { getTeacherSettings } from "./settings";
 import { LookupUnavailableError, lookupIsbn, lookupSeries } from "./isbn-lookup";
+import { assessCover, bestCover } from "./isbn-lookup/cover";
 import { matchSpine } from "./shelf-scan/match";
 import { countKeys, readGeminiStream, streamUrl } from "./gemini-stream";
 import { configuredModel, DEFAULT_MODEL, ENDPOINT, thinkingLevel } from "./shelf-scan/vision";
@@ -208,12 +211,21 @@ function settleSpelling(name: string, spellings: string[]): string {
  */
 async function catalogueFacts(db: Database, book: TidyBook, fetchFn?: typeof fetch): Promise<CatalogueFacts> {
   const open = (field: TrackedField) => !book.locked.includes(field);
+  // A cover that is already set is looked at too: a stand-in, blank or soft picture is as good as none.
+  let weakCover: CatalogueFacts["weakCover"];
+  if (book.coverUrl && open("coverUrl") && acceptableCover(book.coverUrl)) {
+    const verdict = await assessCover(book.coverUrl, fetchFn);
+    if (isWeakCover(verdict)) weakCover = { url: book.coverUrl, drop: isNotACover(verdict) };
+  }
   const missing =
+    weakCover ||
+    (!book.genreId && open("genreId")) ||
     (book.authors.length === 0 && open("authors")) ||
     (!book.series && open("series")) ||
     FILLABLE.some((field) => field !== "readingLevel" && open(field) && (book[field] === null || book[field] === ""));
   if (!missing) return {};
   const facts: CatalogueFacts = {};
+  if (weakCover) facts.weakCover = weakCover;
   const options = fetchFn ? { fetchFn } : {};
   try {
     if (book.isbn13) {
@@ -231,7 +243,9 @@ async function catalogueFacts(db: Database, book: TidyBook, fetchFn?: typeof fet
         }
       }
     }
-    if (!book.isbn13 || (!book.coverUrl && !facts.coverUrl)) {
+    // What the cache holds may be the very picture that failed, or one cached before covers were looked at.
+    if (weakCover) await replaceWeakCover(db, book, facts, weakCover.url, options, fetchFn);
+    if (!weakCover && (!book.isbn13 || (!book.coverUrl && !facts.coverUrl))) {
       const match = await matchSpine({ title: book.title, author: book.authors[0] ?? null }, fetchFn);
       const exact = match.candidates.find((candidate) => candidate.confidence === "exact" && (book.isbn13 ? candidate.coverUrl : true));
       if (exact && book.isbn13) {
@@ -252,6 +266,42 @@ async function catalogueFacts(db: Database, book: TidyBook, fetchFn?: typeof fet
   return facts;
 }
 
+/**
+ * Looks for a cover better than the one a book has: the catalogue's own for this ISBN, again,
+ * then the work's cover, then a record a title and author search matches exactly. Every one is
+ * looked at before it's offered, and none that fails leaves `facts.coverUrl` empty, so a book
+ * is never given a worse cover than it had.
+ */
+async function replaceWeakCover(
+  db: Database,
+  book: TidyBook,
+  facts: CatalogueFacts,
+  current: string,
+  options: { fetchFn?: typeof fetch },
+  fetchFn?: typeof fetch,
+): Promise<void> {
+  const own = facts.coverUrl && facts.coverUrl !== current ? facts.coverUrl : null;
+  const fallback = book.isbn13 ? await lookedUpFallback(db, book.isbn13, options) : null;
+  const found = await bestCover([own], fetchFn, [fallback && fallback !== current ? fallback : null]);
+  if (found && found !== current) {
+    facts.coverUrl = found;
+    return;
+  }
+  delete facts.coverUrl;
+  const match = await matchSpine({ title: book.title, author: book.authors[0] ?? null }, fetchFn);
+  const exact = match.candidates.find((candidate) => candidate.confidence === "exact" && candidate.coverUrl && candidate.coverUrl !== current);
+  const searched = await bestCover([exact?.coverUrl], fetchFn);
+  if (searched && searched !== current) {
+    facts.coverUrl = searched;
+    facts.searched = [...(facts.searched ?? []), "coverUrl"];
+  }
+}
+
+async function lookedUpFallback(db: Database, isbn13: string, options: { fetchFn?: typeof fetch }): Promise<string | null> {
+  const found = await lookupIsbn(db, isbn13, options);
+  return found.status === "found" ? (found.metadata.fallbackCoverUrl ?? null) : null;
+}
+
 function factsOf(metadata: {
   subtitle?: string | null;
   description?: string | null;
@@ -260,6 +310,7 @@ function factsOf(metadata: {
   publishedYear?: number | null;
   pageCount?: number | null;
   authors?: string[];
+  categories?: string[];
   series?: string | null;
   seriesNumber?: number | null;
 }): CatalogueFacts {
@@ -268,6 +319,7 @@ function factsOf(metadata: {
     Object.entries({ subtitle, description, coverUrl, publisher, publishedYear, pageCount, authors }).filter(([, value]) => value != null),
   ) as CatalogueFacts;
   if (series) facts.series = { name: series, number: seriesNumber ?? null };
+  if (metadata.categories?.length) facts.categories = metadata.categories;
   return facts;
 }
 
@@ -297,8 +349,11 @@ export async function applyTidy(
     if (!found) continue;
     const { book, sources } = found;
     const kept = stillApplies(book, change.patch);
-    const { series, genre, tags, ...rest } = kept;
+    const { series, genre, tags, replacesCover, replacesSeries, ...rest } = kept;
+    void replacesCover;
     const fields: Partial<typeof books.$inferInsert> = { ...rest };
+    // An empty cover is a stand-in being dropped: the book goes back to having none.
+    if (rest.coverUrl === "") fields.coverUrl = null;
     // Remember who said each field, so the card can say so and a later pass knows it wasn't the teacher.
     const origin: Record<string, string> = { ...sources };
     for (const key of Object.keys(kept) as (keyof TidyPatch)[]) {
@@ -324,7 +379,11 @@ export async function applyTidy(
         }
       }
     }
-    const setSeries = series ? await setSeriesIfMissing(db, teacherId, book.id, series, change.sources?.series) : null;
+    const setSeries = !series
+      ? null
+      : replacesSeries
+        ? await moveToParentSeries(db, teacherId, book.id, replacesSeries, series, change.sources?.series)
+        : await setSeriesIfMissing(db, teacherId, book.id, series, change.sources?.series);
     if (setSeries) {
       touched = true;
       logged.push({ bookId: book.id, field: "series", from: book.series, to: setSeries.name });
@@ -349,6 +408,7 @@ const SCHEMA = {
           authors: { type: "ARRAY", items: { type: "STRING" }, nullable: true },
           series: { type: "STRING", nullable: true },
           seriesNumber: { type: "NUMBER", nullable: true },
+          parentSeries: { type: "STRING", nullable: true },
           description: { type: "STRING", nullable: true },
           genre: { type: "STRING", nullable: true },
           readingLevel: { type: "STRING", nullable: true },
@@ -403,6 +463,7 @@ function prompt(batch: TidyBook[], { series: known, authors, genres: genreNames,
 - title: the book's title as its publisher prints it, in title case, including a leading "The" or "A" if the real title has one. The same words, only better written. Never another book's title.
 - authors: the authors as their names appear on the book's cover, such as "C. S. Lewis" for "Clive Staples Lewis". The same people in the same order. If no authors are recorded, give them. Every book by one person must name them the same way: if the library already spells an author the way their covers do (listed below), use exactly that spelling, and give it for every book by them that is spelled any other way.
 - series and seriesNumber: only for a book whose series is "(none recorded)". The series it belongs to as readers know it, and its place in that series. If the library already has books in that series (listed below), use the library's name for the series and number the book the same way those books are numbered. Null if the book isn't part of a series.
+- parentSeries: only for a book whose series is recorded. If that series is a part of a larger series the library already has (listed below), such as a "Megamorphs" book that belongs with "Animorphs", give the larger series exactly as the library names it, and seriesNumber as the book is numbered there if you know it. Null otherwise, and always null when the recorded series is itself the whole series.
 - description: only for a book marked "Needs a description": two or three plain sentences saying what the book is about, suitable for a school library and without spoilers.
 - genre: only for a book marked "Needs a genre". Exactly one of the library's own genres, spelled as listed, and only if one clearly fits; null if none does. The genres are: ${genreNames.join("; ") || "(none)"}.
 - readingLevel: only for a book marked "Needs a reading level"${readingLevelSystem === "none" ? "" : `, ${LEVEL_FORMATS[readingLevelSystem]}`}. Only if you actually know this book's level; null otherwise, never an estimate from the title alone.

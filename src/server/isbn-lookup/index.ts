@@ -96,8 +96,9 @@ async function withBestCover(
 ): Promise<BookMetadata> {
   if (options.fetchFn || process.env.ISBN_LOOKUP_FIXTURES === "1") return metadata;
   const urls = answers.map((answer) => answer?.coverUrl);
-  if (urls.every((url) => !url)) return metadata;
-  return { ...metadata, coverUrl: await bestCover(urls) };
+  const fallbacks = answers.map((answer) => answer?.fallbackCoverUrl);
+  if ([...urls, ...fallbacks].every((url) => !url)) return metadata;
+  return { ...metadata, coverUrl: await bestCover(urls, fetch, fallbacks), fallbackCoverUrl: null };
 }
 
 /** Open Library's series for one ISBN, from the same source (or fixtures) as a lookup. */

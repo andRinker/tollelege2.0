@@ -191,10 +191,11 @@ function describePatch({ patch, sources, title, authors }: TidySuggestion): stri
     const number = formatSeriesNumber(patch.series.number);
     lines.push(`Series: ${patch.series.name}${number ? `, book ${number}` : ""}`);
   }
-  if (patch.genre) lines.push(`Genre${from("genre")}: ${patch.genre}`);
+  if (patch.genre) lines.push(`Genre${sources.genre === "search" ? " (from the catalogue's subjects)" : from("genre")}: ${patch.genre}`);
   if (patch.readingLevel) lines.push(`Reading level${from("readingLevel")}: ${patch.readingLevel}`);
   if (patch.tags) lines.push(`Tags${from("tags")}: ${patch.tags.join(", ")}`);
-  if (patch.coverUrl) lines.push(`Cover${from("coverUrl")}: adds the one shown`);
+  if (patch.coverUrl) lines.push(`Cover${from("coverUrl")}: ${patch.replacesCover ? "replaces the poor one with the one shown" : "adds the one shown"}`);
+  else if (patch.coverUrl === "") lines.push("Cover: removes a blank or placeholder picture");
   if (patch.subtitle) lines.push(`Subtitle${from("subtitle")}: ${patch.subtitle}`);
   if (patch.publisher) lines.push(`Publisher${from("publisher")}: ${patch.publisher}`);
   if (patch.publishedYear) lines.push(`Year published${from("publishedYear")}: ${patch.publishedYear}`);

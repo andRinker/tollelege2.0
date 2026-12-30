@@ -70,6 +70,9 @@ export function mergeMetadata(
     authors: normalizeAuthors(preferredAuthors),
     description: edition.description ?? naming.description,
     coverUrl: edition.coverUrl ?? naming.coverUrl,
+    // The work's cover from the other catalogue's search, only ever a stand-in for a missing one.
+    fallbackCoverUrl: edition.fallbackCoverUrl ?? naming.fallbackCoverUrl ?? null,
+    categories: [...new Set([...(openLibrary?.categories ?? []), ...(googleBooks?.categories ?? [])])].slice(0, 10),
     publisher: edition.publisher ?? naming.publisher,
     publishedYear: edition.publishedYear ?? naming.publishedYear,
     pageCount: edition.pageCount ?? naming.pageCount,
