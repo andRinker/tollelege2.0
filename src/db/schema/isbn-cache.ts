@@ -8,6 +8,10 @@ export type CachedBookMetadata = {
   authors: string[];
   description: string | null;
   coverUrl: string | null;
+  /** A cover of the same work that may be another printing, used only when this edition has none worth showing. */
+  fallbackCoverUrl?: string | null;
+  /** The catalogue's own subject headings, which say what kind of book it is. */
+  categories?: string[];
   publisher: string | null;
   publishedYear: number | null;
   pageCount: number | null;

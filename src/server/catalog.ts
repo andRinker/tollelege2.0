@@ -657,6 +657,35 @@ export async function setSeriesIfMissing(
   return updated.length > 0 ? { name, number: series.number } : null;
 }
 
+/**
+ * Moves a book from the sub-series it wears to the larger series it belongs to, only while it
+ * still wears that one and a teacher hasn't set it. The one place a series already set is replaced,
+ * and only ever reached from a suggestion a teacher ticked.
+ */
+export async function moveToParentSeries(
+  db: Database,
+  teacherId: string,
+  bookId: string,
+  from: string,
+  series: ParsedSeries,
+  source: Exclude<FieldSource, "teacher"> = "gemini",
+): Promise<ParsedSeries | null> {
+  const [book] = await db
+    .select({ fieldSources: books.fieldSources })
+    .from(books)
+    .where(and(eq(books.id, bookId), eq(books.teacherId, teacherId), eq(books.series, from)));
+  if (!book) return null;
+  const sources = readSources(book.fieldSources);
+  if (sources.series === "teacher") return null;
+  const name = await resolveSeriesName(db, teacherId, series.name);
+  const updated = await db
+    .update(books)
+    .set({ series: name, seriesNumber: series.number, fieldSources: { ...sources, series: source } })
+    .where(and(eq(books.id, bookId), eq(books.teacherId, teacherId), eq(books.series, from)))
+    .returning({ id: books.id });
+  return updated.length > 0 ? { name, number: series.number } : null;
+}
+
 export async function catalogSummary(db: Database, teacherId: string) {
   const [[titles], [copyTotals], tagRows, levelRows, locationRows, seriesRows] = await Promise.all([
     db.select({ count: count() }).from(books).where(eq(books.teacherId, teacherId)),

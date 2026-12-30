@@ -45,6 +45,15 @@ function year(value: unknown): number | null {
   return match ? Number(match[1]) : null;
 }
 
+/** A few of a record's subject headings, as plain words. */
+function subjectNames(subjects: unknown): string[] {
+  if (!Array.isArray(subjects)) return [];
+  return subjects
+    .map((subject) => (typeof subject === "string" ? subject : text((subject as { name?: unknown })?.name)))
+    .filter((name): name is string => Boolean(name))
+    .slice(0, 8);
+}
+
 function positiveInt(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null;
 }
@@ -60,6 +69,7 @@ type OpenLibraryEdition = {
   description?: string | { value: string };
   /** Catalogue series statements, such as "The 39 clues ; bk. 1". */
   series?: string[];
+  subjects?: (string | { name?: string })[];
 };
 
 type OpenLibrarySearch = {
@@ -93,7 +103,10 @@ export async function fetchOpenLibrary(isbn13: string, fetchFn: Fetch = fetch): 
     authors = records.map((record) => text((record as { name?: string } | null)?.name)).filter((name): name is string => Boolean(name));
   }
 
-  const coverId = edition?.covers?.find((id) => id > 0) ?? doc?.cover_i;
+  // The edition's own cover. The search record's is the work's, whichever printing a librarian
+  // chose for it, and showed a Spanish Thief Lord on an English book, so it is only a fallback.
+  const coverId = edition?.covers?.find((id) => id > 0);
+  const workCoverId = doc?.cover_i && doc.cover_i !== coverId ? doc.cover_i : null;
   const series = (edition?.series ?? []).map((statement) => parseSeries(statement)).find(Boolean) ?? null;
   return {
     isbn13,
@@ -102,6 +115,8 @@ export async function fetchOpenLibrary(isbn13: string, fetchFn: Fetch = fetch): 
     authors: authors.slice(0, 5),
     description: text(edition?.description),
     coverUrl: coverId ? `https://covers.openlibrary.org/b/id/${coverId}-L.jpg` : null,
+    fallbackCoverUrl: workCoverId ? `https://covers.openlibrary.org/b/id/${workCoverId}-L.jpg` : null,
+    categories: subjectNames(edition?.subjects),
     publisher: text(edition?.publishers?.[0]) ?? text(doc?.publisher?.[0]),
     // Edition dates are more reliable than the work's "first published" year.
     publishedYear: year(edition?.publish_date) ?? year(doc?.first_publish_year),
@@ -132,6 +147,7 @@ type GoogleBooksResponse = {
       publisher?: string;
       publishedDate?: string;
       pageCount?: number;
+      categories?: string[];
       imageLinks?: { thumbnail?: string; smallThumbnail?: string };
     };
   }[];
@@ -157,6 +173,7 @@ export async function fetchGoogleBooks(isbn13: string, apiKey: string, fetchFn: 
     publisher: text(info.publisher),
     publishedYear: year(info.publishedDate),
     pageCount: positiveInt(info.pageCount),
+    categories: subjectNames(info.categories),
     source: "google_books",
   };
 }

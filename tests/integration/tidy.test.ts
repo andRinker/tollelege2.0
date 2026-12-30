@@ -5,6 +5,8 @@ import { books } from "@/db/schema";
 import type { GeminiAnswer } from "@/lib/tidy";
 import { type BookDetailsInput, createBook } from "@/server/catalog";
 import { type AskGemini, applyTidy, askGemini, suggestTidyBatch, TIDY_BATCH } from "@/server/tidy";
+import sharp from "sharp";
+import { splitAutomatic } from "@/lib/tidy";
 import { createTeacher, createTestDb, type TestDatabase } from "../helpers/test-db";
 
 function bookInput(overrides: Partial<BookDetailsInput> = {}): BookDetailsInput {
@@ -246,5 +248,32 @@ describe("tidy my library", () => {
       if (previous === undefined) delete process.env.GEMINI_API_KEY;
       else process.env.GEMINI_API_KEY = previous;
     }
+  });
+
+  it("replaces a blank catalogue cover with the work's good one, and drops one that has nothing better", async () => {
+    const t = await createTeacher(db);
+    const blank = new Uint8Array(await sharp({ create: { width: 300, height: 450, channels: 3, background: "#ffffff" } }).png().toBuffer());
+    const stripes = Buffer.alloc(300 * 450 * 3);
+    for (let y = 0; y < 450; y++) for (let x = 0; x < 300; x++) stripes.set(Math.floor(x / 5) % 2 ? [200, 30, 30] : [10, 10, 90], (y * 300 + x) * 3);
+    const good = new Uint8Array(await sharp(stripes, { raw: { width: 300, height: 450, channels: 3 } }).jpeg().toBuffer());
+    const fetchFn: typeof fetch = async (input) => {
+      const url = String(input).replace("?default=false", "");
+      if (url === "https://covers.openlibrary.org/b/id/1-L.jpg") return new Response(blank.slice());
+      if (url === "https://covers.openlibrary.org/b/id/2-L.jpg") return new Response(good.slice());
+      if (url === `https://openlibrary.org/isbn/9780061120084.json`) return Response.json({ title: "The Lion, the Witch and the Wardrobe", covers: [3] });
+      if (url.startsWith("https://openlibrary.org/search.json")) return Response.json({ docs: [{ title: "The Lion, the Witch and the Wardrobe", cover_i: 2, isbn: ["9780061120084"] }] });
+      return new Response("not found", { status: 404 });
+    };
+    const withWork = await createBook(db, t, bookInput({ title: "Blank Cover", isbn13: "9780061120084", authors: ["A"], description: "d", coverUrl: "https://covers.openlibrary.org/b/id/1-L.jpg", publisher: "p", publishedYear: 2000, pageCount: 1, tags: ["x"] }));
+    const nothing = await createBook(db, t, bookInput({ title: "Nothing Better", authors: ["A"], description: "d", coverUrl: "https://covers.openlibrary.org/b/id/1-L.jpg", publisher: "p", publishedYear: 2000, pageCount: 1, tags: ["x"] }));
+
+    const { suggestions } = await suggestTidyBatch(db, t, { fetchFn, askGemini: fakeGemini({}).ask });
+    const byBook = new Map(suggestions.map((suggestion) => [suggestion.bookId, suggestion]));
+    expect(byBook.get(withWork.bookId)!.patch.coverUrl).toBe("https://covers.openlibrary.org/b/id/2-L.jpg");
+    expect(byBook.get(nothing.bookId)!.patch.coverUrl).toBe("");
+
+    await applyTidy(db, t, suggestions.map((suggestion) => ({ bookId: suggestion.bookId, ...{ patch: splitAutomatic(suggestion).automatic }, sources: suggestion.sources })));
+    expect((await read(withWork.bookId)).coverUrl).toBe("https://covers.openlibrary.org/b/id/2-L.jpg");
+    expect((await read(nothing.bookId)).coverUrl).toBeNull();
   });
 });

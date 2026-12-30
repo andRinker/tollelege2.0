@@ -5,7 +5,7 @@ import { bestCover, imageSize, probeCover } from "@/server/isbn-lookup/cover";
 
 const imageFetch = (images: Record<string, Uint8Array | number>): typeof fetch =>
   (async (input: RequestInfo | URL) => {
-    const image = images[String(input)];
+    const image = images[String(input).replace("?default=false", "")];
     if (image === undefined) throw new Error("offline");
     return typeof image === "number" ? new Response("no", { status: image }) : new Response(image.slice());
   }) as typeof fetch;

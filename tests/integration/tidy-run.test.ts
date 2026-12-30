@@ -29,7 +29,9 @@ function bookInput(overrides: Partial<BookDetailsInput> = {}): BookDetailsInput 
   };
 }
 
-const noCatalogue: typeof fetch = async () => new Response("not found", { status: 404 });
+// Searches find nothing; the cover server is down, which says nothing about the covers books already have.
+const noCatalogue: typeof fetch = async (input) =>
+  new Response("no", { status: String(input).startsWith("https://covers.") ? 503 : 404 });
 
 function fakeGemini(answers: Record<string, GeminiAnswer>) {
   const asked: { titles: string[]; series: string[]; authors: string[] }[] = [];
